@@ -12,15 +12,6 @@ Uses the [Statsig Console API](https://docs.statsig.com/console-api/introduction
 go install github.com/nicolasacchi/sgx/cmd/sgx@latest
 ```
 
-### From release
-
-Download the binary for your platform from [Releases](https://github.com/nicolasacchi/sgx/releases).
-
-```bash
-curl -L https://github.com/nicolasacchi/sgx/releases/latest/download/sgx_Linux_x86_64.tar.gz | tar xz
-mv sgx ~/.local/bin/
-```
-
 ### From source (local)
 
 ```bash
