@@ -185,7 +185,7 @@ func TestMaskKey(t *testing.T) {
 		{"console-abc123xyz", "console-***3xyz"},
 		{"short", "***"},
 		{"exactly10!", "***"},
-		{"console-W6q08wuABCDEF", "console-***CDEF"},
+		{"console-EXAMPLE1234CDEF", "console-***CDEF"},
 	}
 	for _, tc := range tests {
 		got := MaskKey(tc.input)
@@ -209,5 +209,24 @@ func TestSaveConfigOmitsEmptyFields(t *testing.T) {
 	// Legacy api_key should not appear when using projects
 	if _, ok := raw["api_key"]; ok {
 		t.Error("expected api_key to be omitted from config with projects")
+	}
+}
+
+func TestAddProjectKeepsUnreadableConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".config", "sgx", "config.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const broken = `{"projects": {"prod": {"api_key": "console-prod"},}}`
+	if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddProject("staging", "console-staging", "", ""); err == nil {
+		t.Error("expected an error for a config file that cannot be parsed")
+	}
+	if got, _ := os.ReadFile(path); string(got) != broken {
+		t.Errorf("the config file was changed: %s", got)
 	}
 }

@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -94,6 +95,15 @@ func LoadAPIKey(flagValue, projectFlag string) (string, error) {
 	if flagValue != "" {
 		return flagValue, nil
 	}
+	if projectFlag != "" {
+		cfg, err := loadConfigFile()
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if cfg == nil || cfg.Projects[projectFlag] == nil {
+			return "", fmt.Errorf("project %q not found; see 'sgx config list'", projectFlag)
+		}
+	}
 	if v := os.Getenv("STATSIG_API_KEY"); v != "" {
 		return v, nil
 	}
@@ -149,8 +159,12 @@ func LoadFormat(flagValue, projectFlag string) string {
 
 func AddProject(name, apiKey, baseURL, format string) error {
 	cfg, err := loadConfigFile()
-	if err != nil {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
 		cfg = &Config{}
+	case err != nil:
+		// Do not replace a file that holds other keys because it cannot be read.
+		return err
 	}
 	if cfg.Projects == nil {
 		cfg.Projects = make(map[string]*Project)
