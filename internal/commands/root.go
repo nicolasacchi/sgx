@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"github.com/nicolasacchi/clicore/cobrahelp"
 	"github.com/nicolasacchi/sgx/internal/client"
 	"github.com/nicolasacchi/sgx/internal/config"
 	"github.com/nicolasacchi/sgx/internal/output"
@@ -42,7 +43,7 @@ func SetVersion(v string) {
 }
 
 func Execute() error {
-	return rootCmd.Execute()
+	return cobrahelp.Execute(rootCmd)
 }
 
 func getClient(cmd *cobra.Command) (*client.Client, error) {
@@ -74,5 +75,5 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&verboseFlag, "verbose", false, "Print request details to stderr")
 	rootCmd.PersistentFlags().BoolVar(&noPaginate, "no-paginate", false, "Don't auto-paginate, return first page only")
 	rootCmd.PersistentFlags().IntVar(&pageFlag, "page", 0, "Specific page number (disables auto-pagination)")
-	rootCmd.PersistentFlags().IntVar(&limitFlag, "limit", 100, "Results per page (default: 100, max: 100)")
+	rootCmd.PersistentFlags().IntVar(&limitFlag, "limit", 100, "Results per page, max 100 (all pages are read unless --no-paginate or --page)")
 }

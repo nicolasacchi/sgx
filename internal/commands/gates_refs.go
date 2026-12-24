@@ -38,7 +38,7 @@ Examples:
 		cfgCh := make(chan refResult, 1)
 
 		go func() {
-			resp, err := c.Get(ctx, basePath+"/experiment_references", nil)
+			resp, err := fetchList(ctx, c, basePath+"/experiment_references", nil)
 			if err != nil {
 				expCh <- refResult{err: err}
 				return
@@ -47,7 +47,7 @@ Examples:
 		}()
 
 		go func() {
-			resp, err := c.Get(ctx, basePath+"/gate_references", nil)
+			resp, err := fetchList(ctx, c, basePath+"/gate_references", nil)
 			if err != nil {
 				gateCh <- refResult{err: err}
 				return
@@ -56,7 +56,7 @@ Examples:
 		}()
 
 		go func() {
-			resp, err := c.Get(ctx, basePath+"/dynamic_config_references", nil)
+			resp, err := fetchList(ctx, c, basePath+"/dynamic_config_references", nil)
 			if err != nil {
 				cfgCh <- refResult{err: err}
 				return
@@ -81,6 +81,9 @@ Examples:
 		}
 		if len(errs) == 3 {
 			return errs[0]
+		}
+		for _, err := range errs {
+			notef("could not read %v; that list is empty here", err)
 		}
 
 		merged := map[string]json.RawMessage{

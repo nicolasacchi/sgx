@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/url"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nicolasacchi/sgx/internal/output"
@@ -31,11 +33,14 @@ Examples:
 var eventsListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List logged events",
-	Long: `List all logged events. Auto-pagination is disabled by default for events.
+	Long: `List logged events. Shows one page (50 events, or --limit up to 100), and says
+on stderr when there are more. With --since or --until all pages are read and
+then filtered, because the API has no time filter.
 
 Examples:
   sgx events list
-  sgx events list --limit 20`,
+  sgx events list --limit 20
+  sgx events list --since 2025-02-20 --until 2025-02-25`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()
 		c, err := getClient(cmd)
@@ -43,20 +48,30 @@ Examples:
 			return err
 		}
 
-		params := url.Values{}
-		limit := limitFlag
-		if limit == 100 {
-			limit = 50 // Default to 50 for events
-		}
-		params.Set("limit", fmt.Sprintf("%d", limit))
-		if pageFlag > 0 {
-			params.Set("page", fmt.Sprintf("%d", pageFlag))
+		if err := checkEventDates(eventsSince, eventsUntil); err != nil {
+			return err
 		}
 
-		// Events: no auto-pagination by default
-		resp, err := c.Get(ctx, "/console/v1/events", params)
+		timeFilter := eventsSince != "" || eventsUntil != ""
+		params := url.Values{}
+		maxPages := 0
+		if !timeFilter {
+			// Without a time filter one page is enough: a project logs many events.
+			maxPages = 1
+			if !cmd.Flags().Changed("limit") {
+				params.Set("limit", "50")
+			}
+		}
+		resp, err := fetchPages(ctx, c, "/console/v1/events", params, maxPages)
 		if err != nil {
 			return err
+		}
+		if resp.Pagination.HasNext() {
+			if timeFilter {
+				notef("--since/--until were applied to this page only; drop --page/--no-paginate to filter all events")
+			} else {
+				notef("one page of events shown, %d exist; use --limit (max 100) and --page for others", resp.Pagination.TotalItems)
+			}
 		}
 		finalData, err := filterEventsByTime(resp.Data, eventsSince, eventsUntil)
 		if err != nil {
@@ -104,7 +119,7 @@ Examples:
 			return err
 		}
 
-		resp, err := c.Get(ctx, "/console/v1/events/"+args[0]+"/metrics", nil)
+		resp, err := fetchList(ctx, c, "/console/v1/events/"+args[0]+"/metrics", nil)
 		if err != nil {
 			return err
 		}
@@ -180,60 +195,81 @@ func buildCatalog(raw []json.RawMessage) []catalogEntry {
 	return result
 }
 
+// checkEventDates rejects a bad date before any request is sent.
+func checkEventDates(dates ...string) error {
+	for i, name := range []string{"--since", "--until"} {
+		if dates[i] == "" {
+			continue
+		}
+		if _, err := time.Parse(time.DateOnly, dates[i]); err != nil {
+			return fmt.Errorf("invalid %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// eventTime reads the time of an event: "date" (YYYY-MM-DD) or "timestamp"
+// (milliseconds since 1970, as a string or a number).
+func eventTime(raw json.RawMessage) (time.Time, bool) {
+	var e struct {
+		Date      string          `json:"date"`
+		Timestamp json.RawMessage `json:"timestamp"`
+	}
+	if json.Unmarshal(raw, &e) != nil {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.DateOnly, e.Date); err == nil {
+		return t, true
+	}
+	ms, err := strconv.ParseInt(strings.Trim(string(e.Timestamp), `"`), 10, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return time.UnixMilli(ms).UTC(), true
+}
+
+// filterEventsByTime keeps the events from since to until, both days included
+// (UTC). Events without a readable time are kept, and counted on stderr.
 func filterEventsByTime(data json.RawMessage, since, until string) (json.RawMessage, error) {
 	if since == "" && until == "" {
 		return data, nil
 	}
+	if err := checkEventDates(since, until); err != nil {
+		return nil, err
+	}
 
-	var events []map[string]any
+	var events []json.RawMessage
 	if err := json.Unmarshal(data, &events); err != nil {
-		return data, nil
+		return nil, fmt.Errorf("cannot filter by time, the events are not a list: %w", err)
 	}
 
-	var sinceTime, untilTime time.Time
-	if since != "" {
-		t, err := time.Parse("2006-01-02", since)
-		if err != nil {
-			return nil, fmt.Errorf("invalid --since: %w", err)
-		}
-		sinceTime = t
-	}
+	from, _ := time.Parse(time.DateOnly, since) // zero when empty
+	var to time.Time
 	if until != "" {
-		t, err := time.Parse("2006-01-02", until)
-		if err != nil {
-			return nil, fmt.Errorf("invalid --until: %w", err)
-		}
-		untilTime = t.Add(24 * time.Hour)
+		day, _ := time.Parse(time.DateOnly, until)
+		to = day.AddDate(0, 0, 1)
 	}
 
-	filtered := make([]map[string]any, 0)
+	undated := 0
+	filtered := make([]json.RawMessage, 0)
 	for _, event := range events {
-		dateStr, _ := event["date"].(string)
-		if dateStr == "" {
-			filtered = append(filtered, event)
-			continue
-		}
-		t, err := time.Parse("2006-01-02", dateStr)
-		if err != nil {
-			filtered = append(filtered, event)
-			continue
-		}
-		if !sinceTime.IsZero() && t.Before(sinceTime) {
-			continue
-		}
-		if !untilTime.IsZero() && t.After(untilTime) {
+		t, ok := eventTime(event)
+		if !ok {
+			undated++
+		} else if t.Before(from) || (!to.IsZero() && !t.Before(to)) {
 			continue
 		}
 		filtered = append(filtered, event)
 	}
-
-	result, _ := json.Marshal(filtered)
-	return result, nil
+	if undated > 0 {
+		notef("%d events have no readable time and were kept", undated)
+	}
+	return json.Marshal(filtered)
 }
 
 func init() {
-	eventsListCmd.Flags().StringVar(&eventsSince, "since", "", "Only events after date (YYYY-MM-DD)")
-	eventsListCmd.Flags().StringVar(&eventsUntil, "until", "", "Only events before date (YYYY-MM-DD)")
+	eventsListCmd.Flags().StringVar(&eventsSince, "since", "", "Only events from this day on (YYYY-MM-DD, UTC)")
+	eventsListCmd.Flags().StringVar(&eventsUntil, "until", "", "Only events up to and including this day (YYYY-MM-DD, UTC)")
 
 	eventsCmd.AddCommand(eventsListCmd)
 	eventsCmd.AddCommand(eventsGetCmd)

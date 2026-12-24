@@ -44,7 +44,7 @@ func PrintError(format Format, command string, errMsg string, statusCode int) {
 	if format != FormatCompact {
 		enc.SetIndent("", "  ")
 	}
-	enc.Encode(env)
+	_ = enc.Encode(env)
 }
 
 func printJSON(v any) error {

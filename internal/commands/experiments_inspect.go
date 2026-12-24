@@ -77,6 +77,7 @@ func runExperimentInspect(cmd *cobra.Command, args []string) error {
 	g.Go(func() error {
 		resp, err := c.Get(gctx, "/console/v1/experiments/"+expID+"/cumulative_exposures", nil)
 		if err != nil {
+			notef("could not read exposures: %v", err)
 			return nil
 		}
 		data.mu.Lock()
@@ -89,6 +90,7 @@ func runExperimentInspect(cmd *cobra.Command, args []string) error {
 	g.Go(func() error {
 		resp, err := c.Get(gctx, "/console/v1/experiments/"+expID+"/context", nil)
 		if err != nil {
+			notef("could not read context: %v", err)
 			return nil
 		}
 		data.mu.Lock()
@@ -101,6 +103,7 @@ func runExperimentInspect(cmd *cobra.Command, args []string) error {
 	g.Go(func() error {
 		resp, err := c.Get(gctx, "/console/v1/experiments/"+expID+"/overrides", nil)
 		if err != nil {
+			notef("could not read overrides: %v", err)
 			return nil
 		}
 		data.mu.Lock()
@@ -111,8 +114,9 @@ func runExperimentInspect(cmd *cobra.Command, args []string) error {
 
 	// 6. Versions (non-fatal)
 	g.Go(func() error {
-		resp, err := c.Get(gctx, "/console/v1/experiments/"+expID+"/versions", nil)
+		resp, err := c.GetList(gctx, "/console/v1/experiments/"+expID+"/versions", nil, 0)
 		if err != nil {
+			notef("could not read versions: %v", err)
 			return nil
 		}
 		data.mu.Lock()
@@ -128,12 +132,17 @@ func runExperimentInspect(cmd *cobra.Command, args []string) error {
 	// Retry pulse with auto-resolved groups if initial fetch failed
 	if data.pulse == nil {
 		control, test, resolveErr := resolveGroups(ctx, c, expID)
+		pulseErr := resolveErr
 		if resolveErr == nil {
 			params := url.Values{"cuped": {"true"}, "confidence": {"95"}, "control": {control}, "test": {test}}
 			resp, err := c.Get(ctx, "/console/v1/experiments/"+expID+"/pulse_results", params)
 			if err == nil {
 				data.pulse = resp.Data
 			}
+			pulseErr = err
+		}
+		if pulseErr != nil {
+			notef("could not read pulse: %v", pulseErr)
 		}
 	}
 

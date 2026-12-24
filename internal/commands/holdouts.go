@@ -39,15 +39,7 @@ Examples:
 			return err
 		}
 
-		params := url.Values{}
-		if limitFlag > 0 {
-			params.Set("limit", fmt.Sprintf("%d", limitFlag))
-		}
-		if pageFlag > 0 {
-			params.Set("page", fmt.Sprintf("%d", pageFlag))
-		}
-
-		resp, err := c.Get(ctx, "/console/v1/holdouts", params)
+		resp, err := fetchList(ctx, c, "/console/v1/holdouts", nil)
 		if err != nil {
 			return err
 		}

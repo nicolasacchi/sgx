@@ -21,7 +21,6 @@ const (
 	DefaultBaseURL = "https://statsigapi.net"
 	APIVersion     = "20240601"
 	MaxRetries     = 3
-	MaxPages       = 20
 	Timeout        = 30 * time.Second
 )
 
@@ -45,6 +44,11 @@ type Pagination struct {
 	TotalItems   int     `json:"totalItems"`
 	NextPage     *string `json:"nextPage"`
 	PreviousPage *string `json:"previousPage"`
+}
+
+// HasNext reports whether more pages follow this one.
+func (p *Pagination) HasNext() bool {
+	return p != nil && p.NextPage != nil && *p.NextPage != ""
 }
 
 type APIError struct {
@@ -91,41 +95,59 @@ func (c *Client) GetAbsolute(ctx context.Context, rawURL string) (*APIResponse, 
 	return c.doGet(ctx, rawURL)
 }
 
+// GetAll reads every page of a list and returns its items one by one. Data that
+// is not an array is returned as a single item.
 func (c *Client) GetAll(ctx context.Context, path string, params url.Values) ([]json.RawMessage, *Pagination, error) {
-	var allData []json.RawMessage
-	var lastPagination *Pagination
+	resp, err := c.GetList(ctx, path, params, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(resp.Data, &items); err != nil {
+		return []json.RawMessage{resp.Data}, resp.Pagination, nil
+	}
+	return items, resp.Pagination, nil
+}
 
-	firstURL := c.baseURL + path
+// GetList follows nextPage and merges the pages into one response, whose
+// Pagination is that of the last page read. maxPages 0 reads them all; with a
+// limit, a list that was cut has a nextPage (see Pagination.HasNext). Data that
+// is not an array is returned as it is.
+func (c *Client) GetList(ctx context.Context, path string, params url.Values, maxPages int) (*APIResponse, error) {
+	currentURL := c.baseURL + path
 	if len(params) > 0 {
-		firstURL += "?" + params.Encode()
+		currentURL += "?" + params.Encode()
 	}
 
-	currentURL := firstURL
-	for page := 0; page < MaxPages; page++ {
+	items := []json.RawMessage{}
+	seen := map[string]bool{}
+	for page := 1; ; page++ {
+		seen[currentURL] = true
 		resp, err := c.doGet(ctx, currentURL)
 		if err != nil {
-			return allData, lastPagination, err
+			return nil, err
 		}
-
-		var pageData []json.RawMessage
-		if err := json.Unmarshal(resp.Data, &pageData); err != nil {
-			// Data is not an array — return as single item
-			allData = append(allData, resp.Data)
-			return allData, resp.Pagination, nil
+		var pageItems []json.RawMessage
+		if err := json.Unmarshal(resp.Data, &pageItems); err != nil {
+			if page == 1 {
+				return resp, nil
+			}
+			return nil, fmt.Errorf("page %d of %s is not a list: %w", page, path, err)
 		}
-		allData = append(allData, pageData...)
-		lastPagination = resp.Pagination
+		items = append(items, pageItems...)
 
-		if resp.Pagination == nil || resp.Pagination.NextPage == nil || *resp.Pagination.NextPage == "" {
-			break
+		if !resp.Pagination.HasNext() || page == maxPages {
+			resp.Data, err = json.Marshal(items)
+			return resp, err
 		}
 		currentURL = *resp.Pagination.NextPage
 		if !strings.HasPrefix(currentURL, "http") {
 			currentURL = c.baseURL + currentURL
 		}
+		if seen[currentURL] {
+			return nil, fmt.Errorf("pagination of %s does not end: page %d points back to a page already read", path, page)
+		}
 	}
-
-	return allData, lastPagination, nil
 }
 
 func (c *Client) doGet(ctx context.Context, rawURL string) (*APIResponse, error) {
@@ -146,7 +168,7 @@ func (c *Client) doGet(ctx context.Context, rawURL string) (*APIResponse, error)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	elapsed := time.Since(start)
 
 	body, err := io.ReadAll(resp.Body)
@@ -201,7 +223,7 @@ func (c *Client) doWithRetry(ctx context.Context, req *http.Request) (*http.Resp
 			return resp, nil
 		}
 
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if attempt == MaxRetries {
 			return nil, &APIError{StatusCode: 429, Message: "rate limited after max retries"}
 		}
