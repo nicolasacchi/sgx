@@ -2,7 +2,6 @@ package commands
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 
 	"github.com/nicolasacchi/sgx/internal/output"
@@ -51,26 +50,12 @@ Examples:
 		if metricsShowHidden {
 			params.Set("showHiddenMetrics", "true")
 		}
-		if limitFlag > 0 {
-			params.Set("limit", fmt.Sprintf("%d", limitFlag))
-		}
-		if pageFlag > 0 {
-			params.Set("page", fmt.Sprintf("%d", pageFlag))
-		}
 
-		if noPaginate || pageFlag > 0 {
-			resp, err := c.Get(ctx, "/console/v1/metrics/list", params)
-			if err != nil {
-				return err
-			}
-			return output.PrintSuccess(getFormat(), "metrics.list", nil, resp.Data, resp.Pagination)
-		}
-
-		data, pagination, err := c.GetAll(ctx, "/console/v1/metrics/list", params)
+		resp, err := fetchList(ctx, c, "/console/v1/metrics/list", params)
 		if err != nil {
 			return err
 		}
-		return output.PrintSuccess(getFormat(), "metrics.list", nil, mergeRawMessages(data), pagination)
+		return output.PrintSuccess(getFormat(), "metrics.list", nil, resp.Data, resp.Pagination)
 	},
 }
 
@@ -155,26 +140,12 @@ Examples:
 		if metricsType != "" {
 			params.Set("metricType", metricsType)
 		}
-		if limitFlag > 0 {
-			params.Set("limit", fmt.Sprintf("%d", limitFlag))
-		}
-		if pageFlag > 0 {
-			params.Set("page", fmt.Sprintf("%d", pageFlag))
-		}
 
-		if noPaginate || pageFlag > 0 {
-			resp, err := c.Get(ctx, "/console/v1/metrics/values", params)
-			if err != nil {
-				return err
-			}
-			return output.PrintSuccess(getFormat(), "metrics.values", nil, resp.Data, resp.Pagination)
-		}
-
-		data, pagination, err := c.GetAll(ctx, "/console/v1/metrics/values", params)
+		resp, err := fetchList(ctx, c, "/console/v1/metrics/values", params)
 		if err != nil {
 			return err
 		}
-		return output.PrintSuccess(getFormat(), "metrics.values", nil, mergeRawMessages(data), pagination)
+		return output.PrintSuccess(getFormat(), "metrics.values", nil, resp.Data, resp.Pagination)
 	},
 }
 
@@ -193,7 +164,7 @@ Examples:
 			return err
 		}
 
-		resp, err := c.Get(ctx, "/console/v1/metrics/"+args[0]+"/experiments", nil)
+		resp, err := fetchList(ctx, c, "/console/v1/metrics/"+args[0]+"/experiments", nil)
 		if err != nil {
 			return err
 		}
@@ -238,7 +209,7 @@ Examples:
 			return err
 		}
 
-		resp, err := c.Get(ctx, "/console/v1/metrics/metric_source/list", nil)
+		resp, err := fetchList(ctx, c, "/console/v1/metrics/metric_source/list", nil)
 		if err != nil {
 			return err
 		}

@@ -77,42 +77,21 @@ Examples:
 		if expCreator != "" {
 			params.Set("creatorName", expCreator)
 		}
-		if limitFlag > 0 {
-			params.Set("limit", fmt.Sprintf("%d", limitFlag))
-		}
-		if pageFlag > 0 {
-			params.Set("page", fmt.Sprintf("%d", pageFlag))
-		}
 
 		cmdArgs := map[string]any{}
 		if expStatus != "" {
 			cmdArgs["status"] = expStatus
 		}
 
-		var finalData json.RawMessage
-		var pagination any
-
-		if noPaginate || pageFlag > 0 {
-			resp, err := c.Get(ctx, "/console/v1/experiments", params)
-			if err != nil {
-				return err
-			}
-			finalData = resp.Data
-			pagination = resp.Pagination
-		} else {
-			data, pg, err := c.GetAll(ctx, "/console/v1/experiments", params)
-			if err != nil {
-				return err
-			}
-			finalData = mergeRawMessages(data)
-			pagination = pg
-		}
-
-		finalData, err = filterExperiments(finalData, expOwner, expSince)
+		resp, err := fetchList(ctx, c, "/console/v1/experiments", params)
 		if err != nil {
 			return err
 		}
-		return output.PrintSuccess(getFormat(), "experiments.list", cmdArgs, finalData, pagination)
+		finalData, err := filterExperiments(resp.Data, expOwner, expSince)
+		if err != nil {
+			return err
+		}
+		return output.PrintSuccess(getFormat(), "experiments.list", cmdArgs, finalData, resp.Pagination)
 	},
 }
 

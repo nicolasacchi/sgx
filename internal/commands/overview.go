@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,12 +23,19 @@ var (
 	overviewExperiments string
 )
 
+// defaultPulseCount is how many experiments get their pulse without --full.
+const defaultPulseCount = 10
+
 var overviewCmd = &cobra.Command{
 	Use:   "overview",
 	Short: "Aggregated project dashboard",
 	Long: `Fetches experiments, gates, holdouts, exposure counts, and alerts in parallel
 and produces a unified project snapshot. For active experiments, also fetches
-pulse results (up to 10 by default, all with --full).
+pulse results (the first 10 by default, all with --full, or only those named by
+--experiments).
+
+If alerts or a pulse cannot be read, the overview goes on without them and says
+so on stderr; active_alerts is then null.
 
 Examples:
   sgx overview
@@ -49,6 +58,9 @@ type overviewData struct {
 }
 
 func runOverview(cmd *cobra.Command, args []string) error {
+	if overviewConcurrency < 1 {
+		return fmt.Errorf("--concurrency must be at least 1")
+	}
 	ctx := context.Background()
 	c, err := getClient(cmd)
 	if err != nil {
@@ -68,7 +80,7 @@ func runOverview(cmd *cobra.Command, args []string) error {
 	// Fetch active experiments
 	g.Go(func() error {
 		params := url.Values{"status": {"active"}, "limit": {"100"}}
-		resp, err := c.Get(gctx, "/console/v1/experiments", params)
+		resp, err := c.GetList(gctx, "/console/v1/experiments", params, 0)
 		if err != nil {
 			return fmt.Errorf("active experiments: %w", err)
 		}
@@ -79,7 +91,7 @@ func runOverview(cmd *cobra.Command, args []string) error {
 	// Fetch setup experiments
 	g.Go(func() error {
 		params := url.Values{"status": {"setup"}, "limit": {"100"}}
-		resp, err := c.Get(gctx, "/console/v1/experiments", params)
+		resp, err := c.GetList(gctx, "/console/v1/experiments", params, 0)
 		if err != nil {
 			return fmt.Errorf("setup experiments: %w", err)
 		}
@@ -90,7 +102,7 @@ func runOverview(cmd *cobra.Command, args []string) error {
 	// Fetch gates
 	g.Go(func() error {
 		params := url.Values{"limit": {"100"}}
-		resp, err := c.Get(gctx, "/console/v1/gates", params)
+		resp, err := c.GetList(gctx, "/console/v1/gates", params, 0)
 		if err != nil {
 			return fmt.Errorf("gates: %w", err)
 		}
@@ -101,7 +113,7 @@ func runOverview(cmd *cobra.Command, args []string) error {
 	// Fetch holdouts
 	g.Go(func() error {
 		params := url.Values{"limit": {"100"}}
-		resp, err := c.Get(gctx, "/console/v1/holdouts", params)
+		resp, err := c.GetList(gctx, "/console/v1/holdouts", params, 0)
 		if err != nil {
 			return fmt.Errorf("holdouts: %w", err)
 		}
@@ -121,10 +133,10 @@ func runOverview(cmd *cobra.Command, args []string) error {
 
 	// Fetch alerts
 	g.Go(func() error {
-		resp, err := c.Get(gctx, "/console/v1/alerts", nil)
+		resp, err := c.GetList(gctx, "/console/v1/alerts", url.Values{"limit": {"100"}}, 0)
 		if err != nil {
-			// Alerts might not be available — don't fail
-			data.alerts = json.RawMessage("[]")
+			// Alerts might not be available: null, not an empty list.
+			notef("could not read alerts, active_alerts is null: %v", err)
 			return nil
 		}
 		data.alerts = resp.Data
@@ -135,74 +147,88 @@ func runOverview(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Fetch pulse results for active experiments
-	if err := fetchPulseResults(ctx, c, data); err != nil {
-		if verboseFlag {
-			fmt.Fprintf(os.Stderr, "warning: some pulse results failed: %v\n", err)
-		}
-	}
+	fetchPulseResults(ctx, c, data)
 
 	// Assemble overview
 	result := assembleOverview(data)
-	resultJSON, _ := json.Marshal(result)
+	resultJSON, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
 
 	return output.PrintSuccess(getFormat(), "overview", nil, resultJSON, nil)
 }
 
-func fetchPulseResults(ctx context.Context, c *client.Client, data *overviewData) error {
+// pulseTargets returns the active experiments whose pulse is wanted: those named
+// by --experiments, or the first ones (all with --full).
+func pulseTargets(active []string) []string {
+	if overviewExperiments != "" {
+		var ids []string
+		for _, id := range strings.Split(overviewExperiments, ",") {
+			id = strings.TrimSpace(id)
+			switch {
+			case id == "" || slices.Contains(ids, id):
+			case !slices.Contains(active, id):
+				notef("%s is not an active experiment, no pulse fetched for it", id)
+			default:
+				ids = append(ids, id)
+			}
+		}
+		return ids
+	}
+	if !overviewFull && len(active) > defaultPulseCount {
+		notef("pulse fetched for the first %d of %d active experiments; use --full or --experiments for others", defaultPulseCount, len(active))
+		return active[:defaultPulseCount]
+	}
+	return active
+}
+
+// fetchPulseResults adds the pulse of the wanted experiments. A failed call does
+// not stop the overview: the experiment then has no "pulse" and stderr says so.
+func fetchPulseResults(ctx context.Context, c *client.Client, data *overviewData) {
 	var experiments []struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(data.activeExperiments, &experiments); err != nil {
-		return nil // Not an array, skip
+		notef("no pulse fetched, the active experiments are not a list: %v", err)
+		return
+	}
+	active := make([]string, len(experiments))
+	for i, e := range experiments {
+		active[i] = e.ID
 	}
 
-	maxPulse := 10
-	if overviewFull {
-		maxPulse = len(experiments)
-	}
-	if maxPulse > len(experiments) {
-		maxPulse = len(experiments)
-	}
-
-	// Semaphore for concurrency control
-	sem := make(chan struct{}, overviewConcurrency)
-	g, gctx := errgroup.WithContext(ctx)
-
-	for i := 0; i < maxPulse; i++ {
-		expID := experiments[i].ID
+	var g errgroup.Group
+	g.SetLimit(overviewConcurrency)
+	for _, expID := range pulseTargets(active) {
 		g.Go(func() error {
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
 			params := url.Values{"cuped": {"true"}, "confidence": {"95"}}
-			resp, err := c.Get(gctx, "/console/v1/experiments/"+expID+"/pulse_results", params)
+			resp, err := c.Get(ctx, "/console/v1/experiments/"+expID+"/pulse_results", params)
 			if err != nil {
-				return nil // Non-fatal: skip failed pulse
+				notef("could not read the pulse of %s: %v", expID, err)
+				return nil
 			}
-
 			data.mu.Lock()
 			data.pulseResults[expID] = resp.Data
 			data.mu.Unlock()
 			return nil
 		})
 	}
-
-	return g.Wait()
+	_ = g.Wait() // the functions never return an error
 }
 
 func assembleOverview(data *overviewData) map[string]any {
 	var activeExps []map[string]any
-	json.Unmarshal(data.activeExperiments, &activeExps)
+	_ = json.Unmarshal(data.activeExperiments, &activeExps)
 
 	var setupExps []map[string]any
-	json.Unmarshal(data.setupExperiments, &setupExps)
+	_ = json.Unmarshal(data.setupExperiments, &setupExps)
 
 	var gates []map[string]any
-	json.Unmarshal(data.gates, &gates)
+	_ = json.Unmarshal(data.gates, &gates)
 
 	var holdouts []map[string]any
-	json.Unmarshal(data.holdouts, &holdouts)
+	_ = json.Unmarshal(data.holdouts, &holdouts)
 
 	// Count stale gates
 	var staleGates []map[string]any
@@ -213,13 +239,13 @@ func assembleOverview(data *overviewData) map[string]any {
 	}
 
 	var alerts []any
-	json.Unmarshal(data.alerts, &alerts)
+	_ = json.Unmarshal(data.alerts, &alerts)
 
 	// Enrich experiments with pulse results
 	for i, exp := range activeExps {
 		if id, ok := exp["id"].(string); ok {
 			if pulse, found := data.pulseResults[id]; found {
-				activeExps[i]["pulse"] = json.RawMessage(pulse)
+				activeExps[i]["pulse"] = pulse
 			}
 		}
 	}
@@ -232,6 +258,9 @@ func assembleOverview(data *overviewData) map[string]any {
 		"active_holdouts":    len(holdouts),
 		"active_alerts":      len(alerts),
 	}
+	if data.alerts == nil {
+		summary["active_alerts"] = nil // the call failed: unknown, not 0
+	}
 
 	return map[string]any{
 		"generated_at":    time.Now().UTC().Format(time.RFC3339),
@@ -240,15 +269,15 @@ func assembleOverview(data *overviewData) map[string]any {
 		"gates":           gates,
 		"stale_gates":     staleGates,
 		"holdouts":        holdouts,
-		"exposure_counts": json.RawMessage(data.exposureCounts),
-		"alerts":          json.RawMessage(data.alerts),
+		"exposure_counts": data.exposureCounts,
+		"alerts":          orNull(data.alerts),
 	}
 }
 
 func init() {
 	overviewCmd.Flags().BoolVar(&overviewFull, "full", false, "Fetch pulse for ALL active experiments (not just first 10)")
 	overviewCmd.Flags().IntVar(&overviewConcurrency, "concurrency", 5, "Max parallel API requests for pulse fetching")
-	overviewCmd.Flags().StringVar(&overviewExperiments, "experiments", "", "Only fetch pulse for these experiment IDs (comma-separated)")
+	overviewCmd.Flags().StringVar(&overviewExperiments, "experiments", "", "Only fetch pulse for these active experiment IDs (comma-separated)")
 
 	rootCmd.AddCommand(overviewCmd)
 }

@@ -3,7 +3,6 @@ package commands
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"sort"
 
@@ -53,12 +52,6 @@ Examples:
 		if auditOrder != "" {
 			params.Set("sortOrder", auditOrder)
 		}
-		if limitFlag > 0 {
-			params.Set("limit", fmt.Sprintf("%d", limitFlag))
-		}
-		if pageFlag > 0 {
-			params.Set("page", fmt.Sprintf("%d", pageFlag))
-		}
 
 		cmdArgs := map[string]any{}
 		if auditAction != "" {
@@ -68,33 +61,26 @@ Examples:
 			cmdArgs["start_date"] = auditStartDate
 		}
 
-		var finalData json.RawMessage
-
-		if noPaginate || pageFlag > 0 {
-			resp, err := c.Get(ctx, "/console/v1/audit_logs", params)
-			if err != nil {
-				return err
-			}
-			if !auditSummary {
-				return output.PrintSuccess(getFormat(), "audit", cmdArgs, resp.Data, resp.Pagination)
-			}
-			finalData = resp.Data
-		} else {
-			data, pagination, err := c.GetAll(ctx, "/console/v1/audit_logs", params)
-			if err != nil {
-				return err
-			}
-			if !auditSummary {
-				return output.PrintSuccess(getFormat(), "audit", cmdArgs, mergeRawMessages(data), pagination)
-			}
-			finalData = mergeRawMessages(data)
+		// The log of a whole project can be very long, so the pages are bounded here.
+		resp, err := fetchPages(ctx, c, "/console/v1/audit_logs", params, auditMaxPages)
+		if err != nil {
+			return err
+		}
+		if resp.Pagination.HasNext() && !noPaginate && pageFlag == 0 {
+			notef("only the first %d pages of the audit log were read (%d entries in total); narrow it with --start-date/--end-date/--action, or use --page", auditMaxPages, resp.Pagination.TotalItems)
+		}
+		if !auditSummary {
+			return output.PrintSuccess(getFormat(), "audit", cmdArgs, resp.Data, resp.Pagination)
 		}
 
-		summaryData := buildAuditSummary(finalData)
+		summaryData := buildAuditSummary(resp.Data)
 		summaryJSON, _ := json.Marshal(summaryData)
 		return output.PrintSuccess(getFormat(), "audit.summary", cmdArgs, json.RawMessage(summaryJSON), nil)
 	},
 }
+
+// auditMaxPages bounds one `sgx audit` call.
+const auditMaxPages = 20
 
 type auditDaySummary struct {
 	Date  string             `json:"date"`

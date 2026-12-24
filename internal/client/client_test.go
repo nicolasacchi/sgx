@@ -205,3 +205,14 @@ func TestGet_MalformedJSON(t *testing.T) {
 		t.Fatal("expected error for malformed JSON")
 	}
 }
+
+func TestGetAll_LoopingPaginationFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[1],"pagination":{"nextPage":"/console/v1/test?page=2"}}`))
+	}))
+	defer srv.Close()
+
+	if _, _, err := New("test-key", srv.URL, false).GetAll(context.Background(), "/console/v1/test", nil); err == nil {
+		t.Fatal("a next page that points to itself must be an error")
+	}
+}

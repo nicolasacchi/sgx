@@ -96,8 +96,8 @@ sgx metrics experiments add_to_cart::event_count
 ### Events
 
 ```bash
-sgx events list
-sgx events list --since 2025-02-20 --until 2025-02-25
+sgx events list                                        # One page (50, or --limit up to 100)
+sgx events list --since 2025-02-20 --until 2025-02-25  # Reads all pages, then filters
 sgx events catalog                                     # Deduplicated event names
 sgx events catalog --format table
 ```
@@ -114,6 +114,7 @@ sgx segments get my_segment
 ```bash
 sgx overview                    # Parallel fetch of all resources
 sgx overview --full             # Include pulse for all active experiments
+sgx overview --experiments a,b  # Pulse only for these active experiments
 sgx overview --format table     # Human-readable dashboard
 ```
 
@@ -123,6 +124,10 @@ sgx overview --format table     # Human-readable dashboard
 sgx audit --start-date 2025-02-01 --end-date 2025-02-25
 sgx audit --summary --start-date 2025-02-01             # Grouped by day/user
 ```
+
+## Pagination
+
+List commands read all pages. Use `--no-paginate` for the first page only, or `--page N` with `--limit N` (max 100) for one page. Two commands stop earlier and say so on stderr: `events list` without a time filter shows one page, `audit` reads at most 20.
 
 ## Output
 
@@ -167,7 +172,7 @@ sgx experiments list --format compact | jq '.data | length'
 }
 ```
 
-Exit codes: 0 = success, 1 = API error, 2 = auth error, 4 = not found.
+Exit codes: 0 = success, 1 = API or usage error, 2 = auth error, 3 = validation, 4 = not found, 5 = rate limited.
 
 ## License
 

@@ -40,7 +40,7 @@ Each project can override `base_url` and `format`. Legacy flat config (`{"api_ke
 | `--verbose` | false | Print request/response details to stderr |
 | `--no-paginate` | false | Return first page only |
 | `--page` | 0 | Specific page (disables auto-pagination) |
-| `--limit` | 100 | Results per page (max 100) |
+| `--limit` | 100 | Results per page (max 100). Lists read all pages unless `--no-paginate` or `--page` is set |
 
 ## Commands
 
@@ -94,7 +94,7 @@ sgx experiments overrides my_experiment                       # Override rules
 | `--control` | — | Control group ID |
 | `--test` | — | Test group ID |
 
-**experiments inspect**: Parallel fetch of experiment config, pulse (with auto-group-resolution), cumulative exposures, context, overrides, and versions. Returns merged JSON object with all 6 sections. Non-fatal failures for secondary data (pulse, exposures, etc.).
+**experiments inspect**: Parallel fetch of experiment config, pulse (with auto-group-resolution), cumulative exposures, context, overrides, and versions. Returns merged JSON object with all 6 sections. A failure of secondary data (pulse, exposures, etc.) gives `null` and a note on stderr.
 
 ### gates
 
@@ -159,9 +159,9 @@ Metric IDs use format `<name>::<type>` (e.g. `add_to_cart::event_count`).
 ### events
 
 ```bash
-sgx events list                                              # List logged events (default limit 50)
-sgx events list --limit 20                                   # Custom limit
-sgx events list --since 2025-02-20 --until 2025-02-25       # Time-filtered (client-side)
+sgx events list                                              # One page of events (50); stderr says when there are more
+sgx events list --limit 100                                  # Another page size (max 100)
+sgx events list --since 2025-02-20 --until 2025-02-25       # Reads all pages, then filters (client-side, days in UTC, both included)
 sgx events get purchase                                      # Get event details
 sgx events metrics purchase                                  # Metrics derived from event
 sgx events catalog                                           # Deduplicated event names with counts
@@ -207,7 +207,7 @@ Both `--type` and `--date` are required.
 ### audit
 
 ```bash
-sgx audit                                                    # Recent audit logs
+sgx audit                                                    # Recent audit logs (at most 20 pages; stderr says when there are more)
 sgx audit --action experiment_start --start-date 2025-02-01
 sgx audit --start-date 2025-02-01 --end-date 2025-02-25 --order asc
 sgx audit --summary --start-date 2025-02-01                  # Grouped by day/user
@@ -244,7 +244,9 @@ sgx overview --experiments exp1,exp2                         # Pulse only for sp
 |------|---------|-------------|
 | `--full` | false | Fetch pulse for all active experiments |
 | `--concurrency` | 5 | Max parallel API requests |
-| `--experiments` | — | Comma-separated experiment IDs |
+| `--experiments` | — | Fetch pulse only for these active experiments (comma-separated IDs) |
+
+Counts cover all pages. If alerts or a pulse cannot be read, the overview goes on and says so on stderr; `active_alerts` is then `null`.
 
 Returns: `project_summary` (counts), `experiments` (with pulse data), `gates`, `stale_gates`, `holdouts`, `exposure_counts`, `alerts`.
 
@@ -316,7 +318,7 @@ sgx experiments list --format table
 | Timeout | 30s per request |
 | Retries | Max 3 on 429 or network error |
 | Backoff | Exponential (1s, 2s, 4s) + 0-500ms jitter |
-| Pagination | Auto-follows `nextPage`, merges data arrays, cap 20 pages |
+| Pagination | Auto-follows `nextPage` to the end, merges data arrays (`audit`: at most 20 pages, with a note on stderr) |
 | Headers | `STATSIG-API-KEY`, `STATSIG-API-VERSION: 20240601` |
 
 ## Build
@@ -337,6 +339,7 @@ cmd/sgx/main.go                          # Entry point, version injection, exit 
 internal/client/client.go                # HTTP client, retries, pagination
 internal/client/client_test.go           # Client tests (httptest)
 internal/config/config.go                # Auth resolution, multi-project config, CRUD
+internal/commands/cli_test.go            # Command tests against a fake API
 internal/config/config_test.go           # Config tests (project resolution, add/remove)
 internal/commands/root.go                # Root command, global flags, getClient()
 internal/commands/config.go              # config add, remove, list, use, current
@@ -357,7 +360,7 @@ internal/commands/reports.go             # report downloads
 internal/commands/audit.go               # audit_logs
 internal/commands/overview.go            # parallel aggregation (errgroup)
 internal/commands/version.go             # version info
-internal/commands/helpers.go             # mergeRawMessages helper
+internal/commands/helpers.go             # fetchList (paging flags), notef (stderr notices)
 internal/output/envelope.go              # SuccessEnvelope, ErrorEnvelope
 internal/output/output.go               # JSON/table/compact dispatcher
 internal/output/table.go                 # go-pretty table renderer, column defs

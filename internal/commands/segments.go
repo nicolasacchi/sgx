@@ -2,7 +2,6 @@ package commands
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 
 	"github.com/nicolasacchi/sgx/internal/output"
@@ -30,26 +29,12 @@ var segmentsListCmd = &cobra.Command{
 		}
 
 		params := url.Values{}
-		if limitFlag > 0 {
-			params.Set("limit", fmt.Sprintf("%d", limitFlag))
-		}
-		if pageFlag > 0 {
-			params.Set("page", fmt.Sprintf("%d", pageFlag))
-		}
 
-		if noPaginate || pageFlag > 0 {
-			resp, err := c.Get(ctx, "/console/v1/segments", params)
-			if err != nil {
-				return err
-			}
-			return output.PrintSuccess(getFormat(), "segments.list", nil, resp.Data, resp.Pagination)
-		}
-
-		data, pagination, err := c.GetAll(ctx, "/console/v1/segments", params)
+		resp, err := fetchList(ctx, c, "/console/v1/segments", params)
 		if err != nil {
 			return err
 		}
-		return output.PrintSuccess(getFormat(), "segments.list", nil, mergeRawMessages(data), pagination)
+		return output.PrintSuccess(getFormat(), "segments.list", nil, resp.Data, resp.Pagination)
 	},
 }
 
